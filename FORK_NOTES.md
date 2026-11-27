@@ -5,7 +5,7 @@
 > 供未来合并上游时定位冲突与决策。
 >
 > 上游基线：fork 点 ≈ v1.15.4（885a671d）→ v2.0.3（2026-11-07，v1→v2 迁移）
-> → **v2.1.0（2026-11-13）**。
+> → v2.1.0（2026-11-13）→ **v2.1.2（2026-11-28）**。
 > v2 是 next 分支整体晋升（v1.15.11→v2.0.0 改 644 文件）；v2.0.3→v2.1.0 为常规增量
 > （69 提交），取舍见第四、五节与新增的第六节。
 
@@ -101,6 +101,60 @@
 ### v2 后的合并基线
 未来 merge 上游 v2.x：merge-base 已正确落在 v2 历史，冲突面回到常规规模；
 行尾已全 LF（.gitattributes），照第一节流程走即可。
+
+## 七、v2.1.2 合并实录（2026-11-28）
+
+136 个上游提交。**上游把 `CredentialsSection.tsx` 从 2328 行单文件拆成了
+cards/ list/ quota/ inspection/ 子模块（上游版本只剩 189 行）**，这是本次最难的部分：
+fork 的 zcode 能力全部内联在那个单文件里，直接取 ours 会回退上游重构、并让新子模块
+互相矛盾；直接取 theirs 会丢掉 zcode。
+
+### 解法：采用上游结构 + 把 fork 能力移植进新模块
+
+| fork 能力 | 原位置 | 新位置 |
+|---|---|---|
+| `QUOTA_GROUP_KEYS` 的 zcode-models / zcode-mcp | CredentialsSection.tsx | `quota/quotaPresentation.ts`（并入 `ANTIGRAVITY_QUOTA_GROUP_KEYS`，注释说明未登记会被整行丢弃） |
+| `QUOTA_GROUP_LABEL_KEYS` 分组标题本地化 | CredentialsSection.tsx | `quota/quotaPresentation.ts` 导出 → `quota/CredentialQuotaPanel.tsx` 的 `AntigravityQuotaGroup` 使用 |
+| `ZcodeWindowResetAction` 行内重置按钮 | CredentialsSection.tsx 内联 | 新文件 `quota/ZcodeWindowResetAction.tsx` |
+| `CredentialQuotaPanel.onZcodeAfterReset` | 面板签名 | 面板签名保留 + `AntigravityQuotaGroup` 接 `authIndex`/`onAfterReset` |
+| 重置后触发行刷新 | `SharedQuotaGroup` 的 `onAfterReset` | `cards/CredentialCardsView.tsx`、`list/CredentialListView.tsx` 传 `onRefreshQuotaForAuthIndex` |
+| `QUOTA_PROVIDER_TYPES` 含 zcode/zcode-oauth | CredentialsSection.tsx | `quota/credentialQuotaCapabilities.ts`（漏了会导致 zcode 的重置额度判断被跳过） |
+
+### 其他冲突
+
+| 文件 | 实质 | 解法 |
+|---|---|---|
+| `internal/quota/inspection.go` | 上游新增 `meta`，fork 有 `zcode`/`zcode-oauth` | 并集 |
+| `web/src/lib/api.ts` | import 列表两侧各自新增 | 并集 |
+| `CredentialSections.module.scss` | fork 的 zcode 重置样式 / 上游侧为空 | 保留 ours（校验过 ours 段大括号平衡） |
+| `CredentialDetailDrawer.tsx` | 上游移除 identity/health 板块、`CredentialQuotaPanel` 移到 `quota/`，并新增 `data-credential-overview-section` | 取上游布局，把 OpenCode Go / DeepSeek 余额分支注入上游配额区 |
+| `i18n/index.ts` | 上游 v2.1.2 新增 `credentials_view_*` + 新的 `credentials_display_mode_aria`，与 fork 旧键同名 | 删除 fork 旧的 `credentials_display_mode_*` 三键块（重复键直接编译失败 TS1117） |
+
+### 连带修正（自动合并吞掉/上游搬家的地方）
+
+- `OpencodeGoQuotaPanel.tsx`：`formatQuotaResetDuration/Label` 改从
+  `quota/quotaPresentation` 导入（`tsc` 抓到的）。
+- `CredentialDetailDrawer.test.tsx`：i18n mock 补分组标题映射，让断言重新校验
+  真实渲染文案（同 v2.1.0 的处理方式）。
+
+### 测试基线（合并后）
+
+- `npx tsc --noEmit`：通过
+- 前端 `npx vitest run`：**1972 passed / 223 files**
+- `go build ./...`、`go test ./...`：全部通过
+
+### 环境提醒复现
+
+部署树 `web/node_modules` 属 root，直接在本目录跑 vitest 会
+`EACCES ... .vite-temp`。**把 `web/` 连同 `node_modules` 真实复制（不能用 symlink）**
+到 /tmp 下再跑。本次实测 `/tmp/keeper-web-test`。
+
+### 坑：整棵工作树是 CRLF
+
+`git ls-files --eol` 显示 `i/lf w/crlf`（索引 LF、工作树 CRLF），导致
+`gofmt -l internal/` 报 383 个文件。这是部署树的既有状态，不是合并引入的；
+提交时 `.gitattributes` 的 `text=auto` 会归一化成 LF。判断「是不是我改坏了」
+时先看 `git ls-files --eol`，别被 gofmt 的人数吓到。
 
 ## 六、v2.1.0 合并实录（2026-11-13）
 
